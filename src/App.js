@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import './App.css';
 import { apiRequest } from './api';
 
@@ -51,6 +51,8 @@ const mapPickupToForm = pickup => ({
 });
 
 const displayName = session => session?.user?.FULLNAME || 'there';
+const formatAccountNumber = account =>
+  account == null ? '' : String(account).padStart(6, '0');
 
 function Button({ children, variant = 'primary', className = '', ...props }) {
   return (
@@ -84,6 +86,16 @@ function LocationPicker({
   const [stateCode, setStateCode] = useState('');
   const [cityId, setCityId] = useState('');
   const [error, setError] = useState('');
+  const initialLocationRef = useRef({
+    country: initialCountry,
+    state: initialState,
+    city: initialCity,
+  });
+
+  const notify = useCallback(
+    (country, state, city) => onChange({ country, state, city }),
+    [onChange],
+  );
 
   useEffect(() => {
     let active = true;
@@ -92,7 +104,11 @@ function LocationPicker({
         const countryList = await apiRequest('/locations/countries', { token });
         if (!active) return;
         setCountries(countryList);
-        const country = countryList.find(item => item.name === initialCountry);
+        const { country: preferredCountry, state: preferredState, city: preferredCity } =
+          initialLocationRef.current;
+        const country = countryList.find(
+          item => item.name.toLowerCase() === preferredCountry?.toLowerCase(),
+        );
         if (!country) return;
         setCountryCode(country.iso2);
 
@@ -102,7 +118,9 @@ function LocationPicker({
         );
         if (!active) return;
         setStates(stateList);
-        const state = stateList.find(item => item.name === initialState);
+        const state = stateList.find(
+          item => item.name.toLowerCase() === preferredState?.toLowerCase(),
+        );
         if (!state) return;
         setStateCode(state.iso2);
 
@@ -112,8 +130,13 @@ function LocationPicker({
         );
         if (!active) return;
         setCities(cityList);
-        const city = cityList.find(item => item.name === initialCity);
-        if (city) setCityId(String(city.id));
+        const city = cityList.find(
+          item => item.name.toLowerCase() === preferredCity?.toLowerCase(),
+        );
+        if (city) {
+          setCityId(String(city.id));
+          notify(country.name, state.name, city.name);
+        }
       } catch (requestError) {
         if (active) setError(requestError.message);
       }
@@ -122,9 +145,7 @@ function LocationPicker({
     return () => {
       active = false;
     };
-  }, [token, initialCountry, initialState, initialCity]);
-
-  const notify = (country, state, city) => onChange({ country, state, city });
+  }, [token, notify]);
 
   const selectCountry = async event => {
     const selected = countries.find(item => item.iso2 === event.target.value);
@@ -209,14 +230,30 @@ function LocationPicker({
   );
 }
 
-function PickupForm({ token, initialPickup, onSubmit, busy, onCancel }) {
+function PickupForm({
+  token,
+  initialPickup,
+  defaultPickup,
+  defaultPhone,
+  onSubmit,
+  busy,
+  onCancel,
+}) {
   const [values, setValues] = useState(
-    initialPickup ? mapPickupToForm(initialPickup) : { ...emptyWaste(), address: '', ziporpin: '', phone: '' },
+    initialPickup
+      ? mapPickupToForm(initialPickup)
+      : {
+          ...emptyWaste(),
+          address: defaultPickup?.DONOR_ADDRESS || '',
+          ziporpin: defaultPickup?.DONOR_PIN_OR_ZIP || '',
+          phone: defaultPickup?.DONOR_PHONE_NO || defaultPhone || '',
+        },
   );
+  const pickupLocation = initialPickup || defaultPickup;
   const [location, setLocation] = useState({
-    country: initialPickup?.DONOR_COUNTRY || '',
-    state: initialPickup?.DONOR_STATE || '',
-    city: initialPickup?.DONOR_CITY || '',
+    country: pickupLocation?.DONOR_COUNTRY || '',
+    state: pickupLocation?.DONOR_STATE || '',
+    city: pickupLocation?.DONOR_CITY || '',
   });
   const [error, setError] = useState('');
 
@@ -269,11 +306,12 @@ function PickupForm({ token, initialPickup, onSubmit, busy, onCancel }) {
         </div>
 
         <h2 className="form-section-title">Pickup location</h2>
+        <p className="muted">Your latest pickup details and account phone are prefilled when available. You can edit them for this request.</p>
         <LocationPicker
           token={token}
-          initialCountry={initialPickup?.DONOR_COUNTRY}
-          initialState={initialPickup?.DONOR_STATE}
-          initialCity={initialPickup?.DONOR_CITY}
+          initialCountry={pickupLocation?.DONOR_COUNTRY}
+          initialState={pickupLocation?.DONOR_STATE}
+          initialCity={pickupLocation?.DONOR_CITY}
           onChange={setLocation}
         />
         <div className="waste-grid address-grid">
@@ -283,7 +321,7 @@ function PickupForm({ token, initialPickup, onSubmit, busy, onCancel }) {
           </label>
           <label className="field">
             <span>Postal / ZIP code</span>
-            <input name="ziporpin" value={values.ziporpin} onChange={change} maxLength={100} required />
+            <input name="ziporpin" value={values.ziporpin} onChange={change} maxLength={10} required />
           </label>
           <label className="field">
             <span>Contact phone (10 digits)</span>
@@ -362,7 +400,7 @@ function AuthForm({ mode, onModeChange, onLogin, onRegister, busy, notice }) {
   return (
     <section className="auth-card">
       <p className="eyebrow">RECYCLE NOW</p>
-      <h1>{mode === 'register' ? 'Create your account' : 'Welcome back'}</h1>
+      <h1>{mode === 'register' ? 'Create your account' : 'Sign in to RecycleNow'}</h1>
       <p className="muted">
         {mode === 'register'
           ? 'Join your local recycling community as a donor or receiver.'
@@ -610,6 +648,21 @@ function App() {
       const params = new URLSearchParams(receiverLocation);
       const result = await request(`/receiver/pickups?${params.toString()}`);
       setReceiverRequests(result.pickupdata);
+      await request('/receiver/location-preference', {
+        method: 'PUT',
+        body: receiverLocation,
+      });
+      const updated = {
+        ...session,
+        user: {
+          ...session.user,
+          PREFERRED_COUNTRY: receiverLocation.country,
+          PREFERRED_STATE: receiverLocation.state,
+          PREFERRED_CITY: receiverLocation.city,
+        },
+      };
+      localStorage.setItem('recyclenow.session', JSON.stringify(updated));
+      setSession(updated);
     } catch (error) {
       setNotice(error.message);
     } finally {
@@ -763,6 +816,8 @@ function App() {
         {view === 'newPickup' && (
           <PickupForm
             token={session.token}
+            defaultPickup={pickups[0]}
+            defaultPhone={session.user?.PHONE_NO}
             busy={busy}
             onCancel={goDashboard}
             onSubmit={createPickup}
@@ -855,9 +910,15 @@ function App() {
 
         {view === 'receiver' && (
           <section className="panel">
-            <div className="panel-heading"><div><p className="eyebrow">LOCAL RECYCLING</p><h1>Find pickup requests</h1><p className="muted">Choose a location to see matching donor requests.</p></div></div>
+            <div className="panel-heading"><div><p className="eyebrow">LOCAL RECYCLING</p><h1>Find pickup requests</h1><p className="muted">Your last successful search is preselected. Change the location anytime; each successful search updates your default.</p></div></div>
             <form onSubmit={searchReceiverPickups}>
-              <LocationPicker token={session.token} onChange={setReceiverLocation} />
+              <LocationPicker
+                token={session.token}
+                initialCountry={session.user?.PREFERRED_COUNTRY}
+                initialState={session.user?.PREFERRED_STATE}
+                initialCity={session.user?.PREFERRED_CITY}
+                onChange={setReceiverLocation}
+              />
               <Button type="submit" disabled={busy || !receiverLocation.city}>{busy ? 'Searching…' : 'Search pickups'}</Button>
             </form>
             {receiverRequests && (
@@ -894,7 +955,7 @@ function App() {
             <h1>Profile</h1>
             <div className="profile-card">
               <span className="profile-avatar">{displayName(session).charAt(0).toUpperCase()}</span>
-              <div><h2>{displayName(session)}</h2><p>Account number: {session.user?.ACCOUNT}</p><p>Account type: {isDonor ? 'Donor' : 'Receiver'}</p></div>
+              <div><h2>{displayName(session)}</h2><p>Account number: {formatAccountNumber(session.user?.ACCOUNT)}</p><p>Account type: {isDonor ? 'Donor' : 'Receiver'}</p></div>
             </div>
             <Button variant="secondary" onClick={logout}>Sign out</Button>
           </section>

@@ -19,5 +19,4 @@ requests, and receiver pickup search, contact requests, and completion.
 
 ## Checks
 
-- `npm test -- --watchAll=false`
 - `npm run build`
